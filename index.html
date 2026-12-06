@@ -149,14 +149,25 @@
       <a href="#">KV Cache</a>
       <a href="#">OS</a>
       <a href="#">CUDA</a>
-      <a href="#">Distributed</a>
+      <a href="#">NCCL</a>
+      <a href="#">MPI</a>
     </div>
     <div class="stats">
-      <p><span>1</span> posts · Since Oct 2026</p>
+      <p><span>2</span> posts · Since Oct 2026</p>
     </div>
   </aside>
 
   <main class="posts">
+
+    <article class="post-card">
+      <div class="post-date">December 6, 2026 · Week 3</div>
+      <h2><a href="/posts/from-mpi-to-nccl/">From MPI to NCCL: What I Learned from Distributed Matrix Multiplication</a></h2>
+      <p class="excerpt">My MPI matmul reached 3.48× on four processes and then dropped to 0.94× across two nodes, because every rank had to pull the full B over TCP. Moving the same experiment onto NCCL turned out to be less about collectives and more about what surrounds them: which library owns process startup, where the 128-byte communicator id travels, why AllGather's count is per rank, and six ways the program can compute a wrong answer while printing no error at all.</p>
+      <div class="post-tags">
+        <span>MPI</span><span>NCCL</span><span>CUDA</span>
+      </div>
+      <a class="read-more" href="/posts/from-mpi-to-nccl/">Read more →</a>
+    </article>
 
     <article class="post-card">
       <div class="post-date">October 22, 2026 · Week 1</div>
