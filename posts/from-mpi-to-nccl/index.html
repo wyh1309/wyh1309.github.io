@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From MPI to NCCL: What I Learned from Distributed Matrix Multiplication | Yihan Wang</title>
+<meta name="description" content="Porting a row-blocked MPI matmul to NCCL taught me where the control plane ends and the data plane begins — and how many ways a distributed program can be wrong without printing an error.">
+<link rel="canonical" href="https://wyh1309.github.io/posts/from-mpi-to-nccl/">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>W</text></svg>">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+    background: #f7f7f5;
+    color: #1c1917;
+    line-height: 1.8;
+    font-size: 17px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .container {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 40px 24px;
+    display: grid;
+    grid-template-columns: 280px 1fr;
+    gap: 40px;
+  }
+  @media (max-width: 800px) {
+    .container { grid-template-columns: 1fr; }
+  }
+  .sidebar { position: sticky; top: 40px; align-self: start; }
+  .avatar {
+    width: 80px; height: 80px;
+    border-radius: 50%;
+    background: #1c1917;
+    color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 32px; font-weight: 700;
+    margin-bottom: 16px;
+  }
+  .sidebar h1 { font-size: 22px; font-weight: 700; margin-bottom: 4px; }
+  .sidebar .bio { font-size: 14px; color: #666; margin-bottom: 24px; }
+  .sidebar nav { margin-bottom: 28px; }
+  .sidebar nav a {
+    display: block;
+    color: #1c1917;
+    text-decoration: none;
+    font-size: 15px;
+    padding: 6px 0;
+  }
+  .sidebar nav a:hover { color: #2563eb; }
+  .sidebar nav a.active { font-weight: 600; }
+  .sidebar nav a .icon { margin-right: 8px; }
+  .sidebar h3 {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #999;
+    margin-bottom: 12px;
+    margin-top: 24px;
+  }
+  .tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag-list a {
+    font-size: 12px;
+    color: #555;
+    background: #eee;
+    padding: 3px 10px;
+    border-radius: 12px;
+    text-decoration: none;
+  }
+  .article {
+    background: #fff;
+    border-radius: 12px;
+    padding: 48px;
+    border: 1px solid #ececea;
+  }
+  @media (max-width: 800px) { .article { padding: 28px; } }
+  .article .back-link { font-size: 14px; margin-bottom: 28px; }
+  .article .back-link a { color: #2563eb; text-decoration: none; }
+  .article .post-date {
+    font-size: 13px; color: #999;
+    text-transform: uppercase; letter-spacing: 0.05em;
+    margin-bottom: 8px;
+  }
+  .article h1 {
+    font-size: 30px; font-weight: 700;
+    letter-spacing: -0.02em; line-height: 1.3;
+    margin-bottom: 32px;
+  }
+  .article h2 {
+    font-size: 22px; font-weight: 600;
+    margin-top: 40px; margin-bottom: 16px;
+    letter-spacing: -0.01em;
+  }
+  .article h3 {
+    font-size: 18px; font-weight: 600;
+    margin-top: 28px; margin-bottom: 10px;
+  }
+  .article p { margin-bottom: 18px; }
+  .article table { width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 16px; }
+  .article th, .article td { text-align: left; padding: 10px 14px; border: 1px solid #e7e5e4; }
+  .article th { background: #f5f5f4; font-weight: 600; }
+  .article img { max-width: 100%; border-radius: 8px; margin: 24px 0; display: block; }
+  .article .caption {
+    font-size: 14px; color: #78716c; text-align: center;
+    margin-top: -12px; margin-bottom: 24px;
+  }
+  .article ul, .article ol { margin: 16px 0 20px 24px; }
+  .article li { margin-bottom: 8px; }
+  .article pre {
+    background: #1c1917;
+    color: #e7e5e4;
+    padding: 18px 20px;
+    border-radius: 8px;
+    overflow-x: auto;
+    font-size: 13.5px;
+    line-height: 1.6;
+    margin: 20px 0;
+  }
+  .article pre code { font-family: "SF Mono", Menlo, Consolas, monospace; }
+  .article code {
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 0.9em;
+    background: #f5f5f4;
+    padding: 2px 5px;
+    border-radius: 4px;
+  }
+  .article pre code { background: none; padding: 0; font-size: inherit; }
+  .article em { color: #57534e; }
+  .footer {
+    grid-column: 1 / -1;
+    border-top: 1px solid #e0e0de;
+    padding-top: 20px;
+    margin-top: 20px;
+    font-size: 13px;
+    color: #999;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <aside class="sidebar">
+    <div class="avatar">W</div>
+    <h1>Yihan Wang</h1>
+    <p class="bio">AI Infra / LLM Inference<br>University student, self-studying vLLM, CUDA, OS internals.</p>
+    <nav>
+      <a href="/"><span class="icon">→</span>Home</a>
+      <a href="/about/"><span class="icon">→</span>About</a>
+      <a href="https://github.com/wyh1309" target="_blank"><span class="icon">→</span>GitHub</a>
+    </nav>
+    <h3>Tags</h3>
+    <div class="tag-list">
+      <a href="#">MPI</a>
+      <a href="#">NCCL</a>
+      <a href="#">CUDA</a>
+      <a href="#">Distributed</a>
+    </div>
+  </aside>
+
+  <article class="article">
+    <div class="back-link"><a href="/">← All notes</a></div>
+    <div class="post-date">December 6, 2026 · Week 3</div>
+    <h1>From MPI to NCCL: What I Learned from Distributed Matrix Multiplication</h1>
+
+    <p>My MPI matrix multiplication ran 3.48× faster on four processes than on one. Then I moved the same problem onto GPUs with NCCL, and the first thing I learned was that this is not a port. It is a renegotiation of which library is allowed to do what.</p>
+
+    <h2>The MPI experiment already told me what was wrong</h2>
+
+    <p>The old program is deliberately boring. Rank 0 fills two dense <code>double</code> matrices. <code>MPI_Scatter</code> hands each rank a contiguous block of rows of A. <code>MPI_Bcast</code> gives every rank the whole of B. Each rank multiplies its rows with an <code>i-k-j</code> loop. <code>MPI_Gather</code> brings C back to rank 0.</p>
+
+    <p>With <code>GLOBAL_N = 4096</code> on one node, it behaves like a textbook should:</p>
+
+    <table>
+      <tr><th>Processes</th><th>Wall time (s)</th><th>Speedup</th><th>Efficiency</th></tr>
+      <tr><td>1</td><td>44.57</td><td>1.00</td><td>100%</td></tr>
+      <tr><td>2</td><td>24.47</td><td>1.82</td><td>91.1%</td></tr>
+      <tr><td>4</td><td>12.82</td><td>3.48</td><td>86.9%</td></tr>
+    </table>
+
+    <p>Then I ran the same binary across two nodes:</p>
+
+    <table>
+      <tr><th>Processes</th><th>Wall time (s)</th><th>Speedup</th></tr>
+      <tr><td>1</td><td>44.54</td><td>1.00</td></tr>
+      <tr><td>2</td><td>47.17</td><td>0.94</td></tr>
+      <tr><td>4</td><td>34.91</td><td>1.28</td></tr>
+    </table>
+
+    <p>Two processes on two machines were slower than one process on one machine. The arithmetic did not change. What changed is that every rank now pulls the full B over TCP. At N = 4096, B is 4096 × 4096 doubles, 128 MB, and every process needs all of it.</p>
+
+    <p>The weak scaling numbers say the same thing in another way: 0.41 s, 2.63 s, 13.01 s for 1, 2, 4 processes at 1024 rows each. Four times the work cost thirty-two times the time.</p>
+
+    <p>So the MPI run had already localized the problem: a replicated operand, delivered by a collective. That is precisely what NCCL exists to move. It is not, however, the same wire.</p>
+
+    <h2>A NCCL program still needs MPI</h2>
+
+    <p>NCCL knows nothing about processes. It does not start them, it cannot tell you how many exist, and it has no barrier, no host-side reduction, and no way to find a peer before a communicator exists.</p>
+
+    <p>So the follower keeps a small MPI spine:</p>
+
+    <table>
+      <tr><th>Job</th><th>Library</th><th>Why</th></tr>
+      <tr><td>Start p processes, assign ranks</td><td><code>mpirun</code></td><td>NCCL has no launcher</td></tr>
+      <tr><td>Put one process on each GPU</td><td><code>MPI_Comm_split_type</code> on <code>MPI_COMM_TYPE_SHARED</code></td><td>needed once you leave a single node</td></tr>
+      <tr><td>Distribute <code>ncclUniqueId</code></td><td><code>MPI_Bcast</code>, 128 bytes</td><td>the communicator does not exist yet, so NCCL cannot carry its own bootstrap</td></tr>
+      <tr><td>Align timestamps</td><td><code>MPI_Barrier</code></td><td>host-side clocks, host-side problem</td></tr>
+      <tr><td>Checksum / report</td><td>MPI or plain file I/O</td><td>host-side aggregation</td></tr>
+    </table>
+
+    <p>Nothing else crosses MPI. Every element of A, B, C and every partial sum moves over NVLink, PCIe or InfiniBand, which is the entire point.</p>
+
+    <p>This is not a workaround I invented. NVIDIA's own <code>nccl-tests</code> is built exactly this way: <code>mpirun -np 8 ./all_reduce_perf</code>, with <code>MPI=1</code> in the Makefile. The alternative is to set <code>RANK</code> and <code>WORLD_SIZE</code> yourself and hand-roll a TCP rendezvous — which is what PyTorch's <code>TCPStore</code> path does, and what you would do if you did not want an MPI dependency at all.</p>
+
+    <p>The 128 bytes of <code>ncclUniqueId</code> are worth pausing on. It is the only thing that has to travel before the fast path exists, and it travels over the slowest available link. Everything after it is the part you are trying to measure.</p>
+
+    <h2>Same experiment, two different collectives</h2>
+
+    <p>NCCL's stable vocabulary is <code>Broadcast</code>, <code>AllGather</code>, <code>AllReduce</code>, <code>ReduceScatter</code>, <code>AllToAll</code>. Notably there is no <code>Scatter</code> and no <code>Gather</code> in the version most clusters ship, so distributing A stays a host-side <code>MPI_Scatter</code>, outside the timing window. That asymmetry is not a compromise, it is the design: NCCL is a data-plane library for tensors that already live on devices.</p>
+
+    <h3>Row split: Broadcast, compute, AllGather</h3>
+
+    <p>Each rank owns <code>local_rows = N / p</code> rows of A. B is replicated onto every device. C is gathered back in place.</p>
+
+    <pre><code>ncclBroadcast(d_B, d_B, (size_t)N * N, ncclDouble, /*root=*/0, comm, stream);
+launch_matmul_row(d_A, d_B, d_C + (size_t)rank * part, local_rows, N, stream);
+ncclAllGather(d_C + (size_t)rank * part, d_C, part, ncclDouble, comm, stream);</code></pre>
+
+    <p>Three details cost me real time here.</p>
+
+    <p>First, <code>count</code> in <code>ncclAllGather</code> is the number of elements <strong>per rank</strong>, <code>local_rows * N</code>. Not the total. Pass the total and nothing crashes; the data just lands at the wrong offsets and every checksum is quietly wrong.</p>
+
+    <p>Second, in-place is allowed but the pointer arithmetic is not symmetric. For <code>ncclBroadcast</code>, both <code>sendbuff</code> and <code>recvbuff</code> can be <code>d_B</code> — only the root's contents are meaningful, everyone else's buffer is a write target. For <code>ncclAllGather</code>, the send buffer must be <code>recvbuff + rank * count</code>, i.e. the slot this rank is responsible for. Writing <code>ncclAllGather(d_C, d_C, ...)</code> looks symmetric and is wrong.</p>
+
+    <p>Third, every rank must allocate <code>d_B</code> at full <code>N × N</code>, including ranks that never fill it. The broadcast writes into those buffers. Skipping the allocation on non-root ranks gives an out-of-bounds write with no error message until a sanitizer run.</p>
+
+    <h3>K split: AllReduce, the tensor-parallel shape</h3>
+
+    <p>The MPI version never had this variant. Here each rank owns <code>K / p</code> columns of A and the matching <code>K / p</code> rows of B, computes a full-size partial sum, and the partial sums are reduced:</p>
+
+    <pre><code>launch_matmul_k(d_A, d_B, d_C, N, N, N, rank * k_local, k_local, stream);
+ncclAllReduce(d_C, d_C, (size_t)N * N, ncclDouble, ncclSum, comm, stream);</code></pre>
+
+    <p>The arithmetic per rank drops by p, but each rank still produces <code>N × N</code> doubles and the all-reduce moves <code>N × N</code> per rank. That ratio — compute shrinking, communication constant — is exactly why tensor parallelism stops scaling past a point, and why the all-reduce at the end of a row-parallel linear layer is the thing every inference stack tries to hide or fuse.</p>
+
+    <table>
+      <tr><th></th><th>MPI version</th><th>NCCL version</th></tr>
+      <tr><td>A distribution</td><td><code>MPI_Scatter</code></td><td>host <code>MPI_Scatter</code> + H2D, untimed</td></tr>
+      <tr><td>B replication</td><td><code>MPI_Bcast</code> over TCP</td><td><code>ncclBroadcast</code> over the device fabric</td></tr>
+      <tr><td>Compute</td><td>CPU <code>i-k-j</code> loops</td><td>one-thread-per-output kernel</td></tr>
+      <tr><td>C collection</td><td><code>MPI_Gather</code> to rank 0</td><td><code>ncclAllGather</code>, in place</td></tr>
+      <tr><td>K split variant</td><td>none</td><td><code>ncclAllReduce</code> of partial sums</td></tr>
+    </table>
+
+    <p><em>The GPU numbers are not in this post. The harness and the CSV header are aligned with the MPI run, and the sweep is waiting on a multi-GPU box. What follows is about the port and the bugs, not about speedup.</em></p>
+
+    <h2>The timing window is the experiment</h2>
+
+    <p>NCCL calls are asynchronous with respect to the host. <code>ncclBroadcast</code> returns as soon as the work is enqueued on the stream. If you read a clock after it returns, you have measured the cost of enqueueing, not the cost of communicating.</p>
+
+    <p>The only honest window is event-based, on one stream, synchronized at both ends:</p>
+
+    <pre><code>cudaEventRecord(start, stream);
+// collectives + kernel
+cudaEventRecord(stop, stream);
+cudaEventSynchronize(stop);
+cudaEventElapsedTime(&amp;ms, start, stop);</code></pre>
+
+    <p>Three corollaries:</p>
+
+    <ul>
+      <li><strong>H2D must stay outside.</strong> Copy the host buffers to the device before the window opens, or you are measuring PCIe, not the interconnect.</li>
+      <li><strong>Warm up first.</strong> The first collective builds channels and rings; its latency is not the steady-state latency.</li>
+      <li><strong>Do not compare absolute wall times across the two implementations.</strong> The MPI version times <code>Barrier + Scatter + Bcast + multiply + Gather</code>. The NCCL version times <code>Broadcast + kernel + AllGather</code>. Same problem, different accounting. What is comparable is the fraction of time spent communicating, which is why the next experiment removes the kernel entirely and measures the collectives alone.</li>
+    </ul>
+
+    <h2>Six ways to be wrong without an error message</h2>
+
+    <p>This is the part I did not expect to take days.</p>
+
+    <p><strong>1. Output parameters passed by value.</strong> <code>global_n</code> and <code>local_rows</code> are computed inside the allocation function. Pass them by value and the caller keeps its zeros: buffers of size zero, a kernel that computes nothing, a checksum of 0.000000000000, a CSV row full of zeros, and exit code 0.</p>
+
+    <p><strong>2. The same RNG seed on every rank.</strong> A default-constructed <code>std::mt19937</code> on every rank produces the same stream. Each rank fills its own block of A with the first n numbers, so the blocks are identical, not distinct. In the K-split variant it is worse: each rank generates the same slice of B, the partial sums are shape-correct and numerically nonsense.</p>
+
+    <p>The fix is not "seed with rank". That makes the ranks distinct but destroys comparability: the matrix depends on how many processes you started, so you can no longer check a 4-GPU result against a 1-GPU run. Use a pure function of the global index instead:</p>
+
+    <pre><code>double gen_elem(long long i, long long j, unsigned long long salt) {
+    unsigned long long x = (unsigned long long)i * 0x9E3779B97F4A7C15ULL
+                         ^ (unsigned long long)j * 0xC2B2AE3D27D4EB4FULL
+                         ^ salt * 0x165667B19E3779F9ULL;
+    x ^= x &gt;&gt; 30; x *= 0xBF58476D1CE4E5B9ULL;
+    x ^= x &gt;&gt; 27; x *= 0x94D049BB133111EBULL;
+    x ^= x &gt;&gt; 31;
+    return (double)(x &gt;&gt; 11) * (1.0 / 9007199254740992.0);
+}</code></pre>
+
+    <p>Any rank, any split, any world size computes the same value for <code>(i, j)</code>. No communication, no ordering assumption, and <code>np = 1</code> becomes a real reference answer.</p>
+
+    <p><strong>3. <code>int</code> arithmetic in grid computation.</strong> <code>(n + block - 1) / block</code> is correct and stays correct until <code>n + block - 1</code> overflows <code>int</code>. For large matrices it silently wraps and you launch a negative or tiny grid. Compute in <code>size_t</code>, then cast to <code>unsigned int</code> for <code>dim3</code>, and remember <code>grid.y</code> is capped at 65535 — roughly 1M rows at a block size of 16.</p>
+
+    <p><strong>4. Host and device sizes disagreeing.</strong> Allocating <code>d_A</code> as <code>N × N</code> while the kernel only ever uses <code>local_rows × N</code> is not a bug, just wasted memory; the reverse is an out-of-bounds write that corrupts the next allocation. <code>cudaMemcpy</code> copies what you ask for and says nothing.</p>
+
+    <p><strong>5. <code>cudaGetLastError</code> vs <code>cudaPeekAtLastError</code>.</strong> Both return the last error; <code>get</code> also clears it. Clearing at a check site means a failure from an earlier asynchronous launch disappears from the place it happened and reappears at an unrelated line later. Use <code>peek</code> at launch sites, and call <code>get</code> only when you intend to reset the state.</p>
+
+    <p><strong>6. <code>std::exit</code> in a multi-process program.</strong> One rank hits an error and exits; the others block forever inside a collective; <code>mpirun</code> hangs with no output. Every fatal path has to print rank, file and line, then call <code>MPI_Abort(MPI_COMM_WORLD, ...)</code>.</p>
+
+    <p>There is a seventh, softer one: comparing two numbers produced under different timing rules and calling the difference a speedup. That is not a crash, but it is the same category of mistake — the program tells you a story that is not true.</p>
+
+    <h2>What NCCL does not do</h2>
+
+    <p><strong>It does not partition your problem.</strong> A transposed B or a swapped row offset is a wrong answer delivered at link speed. Every layout decision still belongs to you.</p>
+
+    <p><strong>It does not remove replication.</strong> The row split still sends N² doubles to every rank. The all-reduce still moves N² per rank. What changed between 0.94× and whatever the GPU run produces is the wire, not the algorithm. At 4096 the arithmetic is still the dominant term on a CPU node; on a GPU the fabric is fast enough that the arithmetic finally dominates, which is the honest reason this experiment belongs on GPUs at all.</p>
+
+    <p><strong>It does not make small messages fast.</strong> A few kilobytes per call is launch-latency bound. This is why batch-1 tensor-parallel inference is a communication problem even on NVLink: every layer ends with an all-reduce that is too small to amortize its own latency.</p>
+
+    <p><strong>It does not give you fault tolerance, checkpointing, or buffer placement.</strong> You still bind devices, pick <code>-arch</code>, and set <code>NCCL_SOCKET_IFNAME</code>, <code>NCCL_IB_DISABLE</code>, <code>NCCL_P2P_DISABLE</code> when the cluster disagrees with NCCL's autodetection.</p>
+
+    <h2>If you port this yourself</h2>
+
+    <ol>
+      <li>Draw the control plane and the data plane on one page before writing code. Every MPI call should be justifiable as control plane, or moved.</li>
+      <li>Decide who owns the data before writing a line: either one rank owns the matrix, or a pure function of the index owns it. Mixing the two is where the duplicate-block bug lives.</li>
+      <li>Every collective sits outside any <code>rank == 0</code> branch and inside one stream. No exceptions.</li>
+      <li>Time with events, synchronize both ends, keep H2D out of the window, warm up once.</li>
+      <li>Check <code>count</code> units twice: per-rank for <code>AllGather</code>, total for <code>Broadcast</code> and <code>AllReduce</code>.</li>
+      <li>Prefer <code>peek</code> over <code>get</code> at launch sites, and <code>MPI_Abort</code> over <code>exit</code>.</li>
+      <li>Validate <code>np = 1</code> against <code>np = 4</code> by checksum before believing any speedup number.</li>
+      <li>Only then measure.</li>
+    </ol>
+
+    <h2>Closing</h2>
+
+    <p>The MPI run taught me the shape of the problem: one replicated operand and one collective that has to hide it. The NCCL run taught me that almost none of the difficulty is inside the collective. It is in the two hundred lines around it that decide what data exists, where it lives, in which units it is counted, and whether the clock was running when it moved.</p>
+
+    <p><em>Next: delete the kernel, keep the collectives, and measure them alone — to see where the 0.94× actually went.</em></p>
+  </article>
+
+  <footer class="footer">
+    © 2026 Yihan Wang · Built with plain HTML, no frameworks
+  </footer>
+
+</div>
+</body>
+</html>
