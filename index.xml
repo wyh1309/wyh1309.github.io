@@ -6,8 +6,15 @@
     <description>Recent content on Yihan Wang — AI Infra / LLM Inference</description>
     <generator>Hugo</generator>
     <language>en-us</language>
-    <lastBuildDate>Sun, 18 Oct 2026 00:00:00 +0000</lastBuildDate>
+    <lastBuildDate>Sun, 06 Dec 2026 00:00:00 +0000</lastBuildDate>
     <atom:link href="https://wyh1309.github.io/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>From MPI to NCCL: What I Learned from Distributed Matrix Multiplication</title>
+      <link>https://wyh1309.github.io/posts/from-mpi-to-nccl/</link>
+      <pubDate>Sun, 06 Dec 2026 00:00:00 +0000</pubDate>
+      <guid>https://wyh1309.github.io/posts/from-mpi-to-nccl/</guid>
+      <description>What happens when a replicated operand, a collective, and six silent bugs share one experiment.</description>
+    </item>
     <item>
       <title>From Virtual Memory to PagedAttention: How Block Tables Map KV Cache</title>
       <link>https://wyh1309.github.io/posts/from-virtual-memory-to-pagedattention/</link>
